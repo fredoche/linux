@@ -7314,20 +7314,13 @@ static void _drm_update_tile_info(struct drm_connector *connector,
 static int _drm_edid_connector_property_update(struct drm_connector *connector,
 					       const struct drm_edid *drm_edid)
 {
+	const struct drm_property_blob *old = connector->edid_blob_ptr;
 	struct drm_device *dev = connector->dev;
+	bool edid_changed;
 	int ret;
 
-	if (connector->edid_blob_ptr) {
-		const void *old_edid = connector->edid_blob_ptr->data;
-		size_t old_edid_size = connector->edid_blob_ptr->length;
-
-		if (old_edid && !drm_edid_eq(drm_edid, old_edid, old_edid_size)) {
-			connector->epoch_counter++;
-			drm_dbg_kms(dev, "[CONNECTOR:%d:%s] EDID changed, epoch counter %llu\n",
-				    connector->base.id, connector->name,
-				    connector->epoch_counter);
-		}
-	}
+	edid_changed = !drm_edid_eq(drm_edid, old ? old->data : NULL,
+				    old ? old->length : 0);
 
 	ret = drm_property_replace_global_blob(dev,
 					       &connector->edid_blob_ptr,
@@ -7339,6 +7332,13 @@ static int _drm_edid_connector_property_update(struct drm_connector *connector,
 		drm_dbg_kms(dev, "[CONNECTOR:%d:%s] EDID property update failed (%d)\n",
 			    connector->base.id, connector->name, ret);
 		goto out;
+	}
+
+	if (edid_changed) {
+		connector->epoch_counter++;
+		drm_dbg_kms(dev, "[CONNECTOR:%d:%s] EDID changed, epoch counter %llu\n",
+			    connector->base.id, connector->name,
+			    connector->epoch_counter);
 	}
 
 	ret = drm_object_property_set_value(&connector->base,

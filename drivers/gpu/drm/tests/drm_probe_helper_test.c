@@ -7,18 +7,23 @@
 #include <drm/drm_connector.h>
 #include <drm/drm_device.h>
 #include <drm/drm_drv.h>
+#include <drm/drm_edid.h>
 #include <drm/drm_kunit_helpers.h>
 #include <drm/drm_mode.h>
 #include <drm/drm_modes.h>
 #include <drm/drm_modeset_helper_vtables.h>
 #include <drm/drm_probe_helper.h>
 
+#include <kunit/test-bug.h>
 #include <kunit/test.h>
+
+#include "drm_kunit_edid.h"
 
 struct drm_probe_helper_test_priv {
 	struct drm_device *drm;
 	struct device *dev;
 	struct drm_connector connector;
+	const struct drm_edid *edid;
 };
 
 static const struct drm_connector_helper_funcs drm_probe_helper_connector_helper_funcs = {
@@ -210,7 +215,63 @@ static struct kunit_suite drm_test_connector_helper_tv_get_modes_suite = {
 	.test_cases = drm_test_connector_helper_tv_get_modes_tests,
 };
 
-kunit_test_suite(drm_test_connector_helper_tv_get_modes_suite);
+/* A DP sink can remain connected even when reading its EDID fails. */
+static int drm_test_detect_edid(struct drm_connector *connector,
+				struct drm_modeset_acquire_ctx *ctx, bool force)
+{
+	struct kunit *test = kunit_get_current_test();
+	struct drm_probe_helper_test_priv *priv = test->priv;
+
+	KUNIT_EXPECT_EQ(test, drm_edid_connector_update(connector, priv->edid), 0);
+	return connector_status_connected;
+}
+
+static const struct drm_connector_helper_funcs drm_test_detect_funcs = {
+	.detect_ctx = drm_test_detect_edid,
+};
+
+static void drm_test_hpd_edid_recovery(struct kunit *test)
+{
+	struct drm_probe_helper_test_priv *priv = test->priv;
+	struct drm_connector *connector = &priv->connector;
+	const struct drm_edid *edid;
+
+	drm_connector_helper_add(connector, &drm_test_detect_funcs);
+	connector->polled = DRM_CONNECTOR_POLL_HPD;
+
+	edid = drm_edid_alloc(test_edid_hdmi_1080p_rgb_max_200mhz,
+			      sizeof(test_edid_hdmi_1080p_rgb_max_200mhz));
+	KUNIT_ASSERT_NOT_NULL(test, edid);
+
+	priv->edid = edid;
+	KUNIT_EXPECT_TRUE(test, drm_connector_helper_hpd_irq_event(connector));
+	KUNIT_EXPECT_FALSE(test, drm_connector_helper_hpd_irq_event(connector));
+
+	priv->edid = NULL;
+	KUNIT_EXPECT_TRUE(test, drm_connector_helper_hpd_irq_event(connector));
+	KUNIT_EXPECT_FALSE(test, drm_connector_helper_hpd_irq_event(connector));
+
+	priv->edid = edid;
+	KUNIT_EXPECT_TRUE(test, drm_connector_helper_hpd_irq_event(connector));
+	KUNIT_EXPECT_FALSE(test, drm_connector_helper_hpd_irq_event(connector));
+
+	priv->edid = NULL;
+	drm_edid_free(edid);
+}
+
+static struct kunit_case drm_connector_hpd_tests[] = {
+	KUNIT_CASE(drm_test_hpd_edid_recovery),
+	{ }
+};
+
+static struct kunit_suite drm_connector_hpd_suite = {
+	.name = "drm_connector_hpd",
+	.init = drm_probe_helper_test_init,
+	.test_cases = drm_connector_hpd_tests,
+};
+
+kunit_test_suites(&drm_test_connector_helper_tv_get_modes_suite,
+		  &drm_connector_hpd_suite);
 
 MODULE_AUTHOR("Maxime Ripard <maxime@cerno.tech>");
 MODULE_DESCRIPTION("Kunit test for drm_probe_helper functions");
